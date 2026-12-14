@@ -4,9 +4,11 @@ from .profile import EDU_RANK
 
 def assess(profile, opp):
     confirmed, unverified = [], []
-    need = str(opp.get("min_education", "None") or "None")
+    need = str(opp.get("min_education", "")).strip()
     have = profile.get("education_level", "")
-    if need == "None":
+    if need in ("", "nan"):
+        unverified.append("Education requirement is not stated in this listing")
+    elif need == "None":
         confirmed.append("No minimum education level listed")
     elif not have:
         unverified.append(f"Minimum education ({need}) - your education level is missing")

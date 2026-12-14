@@ -1,12 +1,10 @@
 """ApplyWise - Streamlit entry point. Run: python -m streamlit run app.py"""
-from pathlib import Path
+from html import escape as esc
 import streamlit as st
-from modules import cv_parser, profile as pf, filters, recommender
+from modules import cv_parser, profile as pf, filters, recommender, live_sources
 
 st.set_page_config(page_title="ApplyWise", page_icon="🌿", layout="wide")
-DATA = Path(__file__).parent / "data" / "opportunities.csv"
 PAGES = ["Dashboard", "Analyse My CV", "Review My Profile", "Find Opportunities", "About ApplyWise"]
-
 
 LIGHT = ("color-scheme:light;--bg:#FAF7F0;--surface:#FFFFFF;--text:#1D2B24;--mute:#566860;"
          "--heading:#1F4D3A;--btn:#1F4D3A;--btn-hover:#163A2B;--sidebar:#DCE6D8;--border:#C5D3C1;"
@@ -31,7 +29,8 @@ section[data-testid="stSidebar"] h2{font-size:1.8rem}
 section[data-testid="stSidebar"] label,section[data-testid="stSidebar"] p{color:var(--text);font-weight:500}
 
 .card{background:var(--surface);border-radius:14px;padding:1.2rem 1.4rem;box-shadow:0 2px 10px var(--shadow);
-      margin-bottom:1rem;border:1px solid var(--border);color:var(--text)}
+      margin-bottom:1rem;border:1px solid var(--border);border-left:4px solid var(--accent);color:var(--text)}
+.card:has(.score){border-left:4px solid var(--highlight)}
 .hero{background:#1F4D3A;border-radius:18px;padding:2rem 2.2rem;margin-bottom:1.2rem}
 .hero h1{color:#fff!important;margin:0 0 .4rem 0}
 .hero p{color:#E4EEE7!important;max-width:640px;margin:0}
@@ -39,8 +38,6 @@ section[data-testid="stSidebar"] label,section[data-testid="stSidebar"] p{color:
 .pill{display:inline-block;background:var(--pill-bg);color:var(--pill-text)!important;border-radius:999px;
       padding:.15rem .7rem;margin:.1rem;font-size:.82rem}
 .pill.lav{background:var(--lav-bg);color:var(--lav-text)!important}
-.demo{background:var(--lav-bg);color:var(--lav-text)!important;border-radius:8px;padding:.15rem .6rem;
-      font-size:.8rem;font-weight:700}
 .score{font-family:Georgia,'Times New Roman',serif;font-size:2rem;color:var(--heading)!important;line-height:1}
 .mute{color:var(--mute)!important;font-size:.9rem}
 .st-open{color:var(--open)!important;font-weight:700}
@@ -64,15 +61,11 @@ span[data-baseweb="tag"] *{color:var(--pill-text)!important}
 [data-testid="stFileUploaderDropzone"]{background:var(--surface);border:1px dashed var(--border)}
 [data-testid="stFileUploaderDropzone"] *{color:var(--text)!important}
 [data-testid="stAlert"] p{color:var(--text)!important}
-[data-testid="stProgress"] [role="progressbar"]>div>div{background:var(--btn)}
+[data-testid="stProgress"] [role="progressbar"]>div>div{background:var(--accent)}
 hr{border-color:var(--border)}
-/* Accent touches that work in both modes */
-.card{border-left:4px solid var(--accent)}
-.card:has(.score){border-left:4px solid var(--highlight)}
+
 .stApp a{color:var(--accent)!important}
 .stApp :focus-visible{outline:2px solid var(--accent2)!important;outline-offset:2px}
-[data-testid="stProgress"] [role="progressbar"]>div>div{background:var(--accent)}
-div[role="radiogroup"] label[data-checked="true"] div:first-child{border-color:var(--accent)!important}
 ::selection{background:var(--accent2);color:#fff}
 """
 
@@ -90,25 +83,11 @@ def build_css(mode):
 def pills(items, cls=""):
     if not items:
         return '<span class="mute">None found</span>'
-    return "".join(f'<span class="pill {cls}">{i}</span>' for i in items)
+    return "".join(f'<span class="pill {cls}">{esc(str(i))}</span>' for i in items)
 
 
 def go(page_name):
     st.session_state["nav"] = page_name
-
-
-for k, v in {"nav": "Dashboard", "profile": None, "ver": 0, "saved": False, "viewed": False}.items():
-    st.session_state.setdefault(k, v)
-
-st.sidebar.markdown("## ApplyWise")
-st.sidebar.radio("Navigate", PAGES, key="nav")
-page = st.session_state["nav"]
-profile = st.session_state["profile"]
-
-
-@st.cache_data
-def get_opps():
-    return filters.load_opportunities(DATA)
 
 
 def set_profile(p):
@@ -116,6 +95,22 @@ def set_profile(p):
     st.session_state["ver"] += 1
     st.session_state["saved"] = False
 
+
+@st.cache_data(ttl=3600, show_spinner="Fetching live listings...")
+def get_live(query):
+    return live_sources.load_live(query)
+
+
+for k, v in {"nav": "Dashboard", "profile": None, "ver": 0, "saved": False, "viewed": False}.items():
+    st.session_state.setdefault(k, v)
+
+st.sidebar.markdown("## ApplyWise")
+st.sidebar.radio("Navigate", PAGES, key="nav")
+st.sidebar.selectbox("Appearance", ["Auto", "Light", "Dark"], key="theme_mode")
+st.markdown(build_css(st.session_state["theme_mode"]), unsafe_allow_html=True)
+
+page = st.session_state["nav"]
+profile = st.session_state["profile"]
 
 # ---------------------------------------------------------------- Dashboard
 if page == "Dashboard":
@@ -138,25 +133,18 @@ if page == "Dashboard":
         st.markdown("### Your profile")
         if profile:
             st.markdown(
-                f'<div class="card"><b>{profile.get("name") or "Name not set"}</b><br>'
-                f'<span class="mute">{profile.get("education_level") or "Level not set"} in '
-                f'{profile.get("field_of_study") or "field not set"}</span><br>'
+                f'<div class="card"><b>{esc(profile.get("name") or "Name not set")}</b><br>'
+                f'<span class="mute">{esc(profile.get("education_level") or "Level not set")} in '
+                f'{esc(profile.get("field_of_study") or "field not set")}</span><br>'
                 f'{pills(profile["skills"][:8])}<br>'
                 f'<span class="mute">Profile {pf.completeness(profile)}% complete</span></div>',
                 unsafe_allow_html=True)
         else:
             st.info("No profile yet. Analyse a CV or build one manually to begin.")
     with b:
-        opps = get_opps()
-        st.markdown("### Opportunities available")
-        if opps.empty:
-            st.warning("The opportunity dataset is empty or could not be read.")
-        else:
-            st.markdown(
-                f'<div class="card"><span class="score">{len(opps)}</span> records across '
-                f'{opps["industry"].nunique()} industries.<br><span class="mute">Sample records are marked '
-                f'as demonstrations and are not real vacancies.</span></div>',
-                unsafe_allow_html=True)
+        st.markdown("### Opportunities")
+        st.markdown('<div class="card">Live listings from public job boards, matched to your profile. '
+                    'Open <b>Find Opportunities</b> to search.</div>', unsafe_allow_html=True)
 
     st.markdown("### How it works")
     st.markdown("1. **Analyse** your CV (PDF or Word).\n"
@@ -235,62 +223,66 @@ elif page == "Review My Profile":
 # ---------------------------------------------------------------- Opportunities
 elif page == "Find Opportunities":
     st.title("Find opportunities")
-    opps = get_opps()
     if not pf.is_usable(profile):
         st.warning("Complete and save your profile first.")
         st.button("Go to profile", key="fo_prof", on_click=go, args=("Review My Profile",))
-    elif opps.empty:
-        st.error("No opportunities are available. Check data/opportunities.csv.")
     else:
-        st.session_state["viewed"] = True
-        st.caption("Demonstration records are sample data, not real vacancies. Match scores compare your "
-                   "profile with a listing; they are not a chance of being hired.")
-        with st.expander("Filters", expanded=True):
-            c = st.columns(3)
-            ind = c[0].multiselect("Industry", sorted(opps["industry"].unique()), key="f_ind")
-            loc = c[1].multiselect("Location", sorted(opps["location"].unique()), key="f_loc")
-            typ = c[2].multiselect("Opportunity type", sorted(opps["type"].unique()), key="f_typ")
-            c = st.columns(3)
-            lev = c[0].multiselect("Experience level", sorted(opps["experience_level"].unique()), key="f_lev")
-            sta = c[1].multiselect("Application status", ["Open", "Closed"], default=["Open"], key="f_sta")
-            use_date = c[2].checkbox("Limit by closing date", key="f_usedate")
-            before = c[2].date_input("Closing on or before", key="f_date") if use_date else None
-        subset = filters.apply_filters(opps, ind, loc, typ, lev, sta, before)
-        ranked, method = recommender.recommend(profile, subset)
-        if ranked.empty:
-            st.info("No opportunities match these filters. Try removing one.")
+        default_q = ((profile.get("interests") or [""])[0] or profile.get("field_of_study")
+                     or (profile.get("skills") or [""])[0])
+        query = st.text_input("Search keyword", default_q, key=f"f_query{st.session_state['ver']}")
+        opps, warns = get_live(query.strip())
+        for w in warns:
+            st.warning(w + " Check your internet connection.")
+        st.caption("Live listings come from Remotive and Arbeitnow (mostly remote and European jobs). "
+                   "Education and experience requirements are not parsed, so read each posting. "
+                   "Match scores compare your profile with a listing; they are not a chance of being hired.")
+
+        if opps.empty:
+            st.info("No listings found. Try a different keyword.")
         else:
-            st.caption(f"{len(ranked)} results. Semantic method: {method}.")
-            for _, r in ranked.iterrows():
-                l, rt = st.columns([5, 1])
-                tag = ' <span class="demo">Demonstration record</span>' if r["is_demo"] else ""
-                status_cls = "st-" + str(r["status"]).lower()
-                l.markdown(
-                    f'<div class="card"><b style="font-size:1.1rem">{r["title"]}</b>{tag}<br>'
-                    f'<span class="mute">{r["organisation"]} | {r["industry"]} | {r["location"]} | '
-                    f'{r["type"]} | <span class="{status_cls}">{r["status"]}</span>, '
-                    f'closes {r["closing_date"]}</span></div>',
-                    unsafe_allow_html=True)
-                rt.markdown(
-                    f'<div class="card"><span class="score">{r["score"]}</span><br>'
-                    f'<span class="mute">match score /100</span></div>',
-                    unsafe_allow_html=True)
-                with st.expander("Details and match explanation"):
-                    st.write(r["description"])
-                    st.markdown("**Required skills:** " + ", ".join(r["required_skills"].split(";")))
-                    st.markdown("**Why it was recommended**")
-                    for w in r["why"]:
-                        st.markdown(f"- {w}")
-                    st.markdown("**Confirmed from your profile**")
-                    for w in r["elig"]["confirmed"] or ["Nothing confirmed yet"]:
-                        st.markdown(f"- {w}")
-                    st.markdown("**Not verified**")
-                    for w in r["elig"]["unverified"]:
-                        st.markdown(f"- {w}")
-                    if r["application_link"]:
-                        st.link_button("Apply", r["application_link"])
-                    else:
-                        st.caption("No application link: this is a demonstration record.")
+            st.session_state["viewed"] = True
+            with st.expander("Filters", expanded=True):
+                c = st.columns(3)
+                ind = c[0].multiselect("Industry", sorted(opps["industry"].unique()), key="f_ind")
+                loc = c[1].multiselect("Location", sorted(opps["location"].unique()), key="f_loc")
+                typ = c[2].multiselect("Opportunity type", sorted(opps["type"].unique()), key="f_typ")
+            subset = filters.apply_filters(opps, ind, loc, typ)
+            ranked, method = recommender.recommend(profile, subset)
+            if ranked.empty:
+                st.info("No opportunities match these filters. Try removing one.")
+            else:
+                st.caption(f"{len(ranked)} results. Semantic method: {method}.")
+                for _, r in ranked.iterrows():
+                    l, rt = st.columns([5, 1])
+                    posted = f" | Posted {esc(str(r['posted']))}" if r.get("posted") else ""
+                    l.markdown(
+                        f'<div class="card"><b style="font-size:1.1rem">{esc(str(r["title"]))}</b><br>'
+                        f'<span class="mute">{esc(str(r["organisation"]))} | {esc(str(r["industry"]))} | '
+                        f'{esc(str(r["location"]))} | {esc(str(r["type"]))}{posted}</span></div>',
+                        unsafe_allow_html=True)
+                    rt.markdown(
+                        f'<div class="card"><span class="score">{r["score"]}</span><br>'
+                        f'<span class="mute">match score /100</span></div>',
+                        unsafe_allow_html=True)
+                    with st.expander("Details and match explanation"):
+                        st.write(r["description"])
+                        skills = ", ".join(x for x in str(r["required_skills"]).split(";") if x) or "None detected"
+                        st.markdown(f"**Skills detected in the listing:** {skills}")
+                        st.markdown("**Why it was recommended**")
+                        for w in r["why"]:
+                            st.markdown(f"- {w}")
+                        st.markdown("**Confirmed from your profile**")
+                        for w in r["elig"]["confirmed"] or ["Nothing confirmed yet"]:
+                            st.markdown(f"- {w}")
+                        st.markdown("**Not verified**")
+                        for w in r["elig"]["unverified"]:
+                            st.markdown(f"- {w}")
+                        if r["application_link"]:
+                            st.link_button("View listing and apply", r["application_link"])
+                            if r.get("source"):
+                                st.caption(f"Source: {r['source']}")
+                        else:
+                            st.caption("No application link was provided for this listing.")
 
 # ---------------------------------------------------------------- About
 elif page == "About ApplyWise":
@@ -308,10 +300,11 @@ elif page == "About ApplyWise":
     st.markdown("### Main features")
     st.markdown("- **CV analysis:** upload a PDF or Word CV, or build your profile manually.\n"
                 "- **Editable profile:** review, correct and save your details once, then reuse them everywhere.\n"
-                "- **Opportunity search:** filter by industry, location, type, experience level, status and closing date.\n"
+                "- **Opportunity search:** search live listings and filter by industry, location and type.\n"
                 "- **Match scores:** see how closely each role fits your skills, studies and interests.\n"
                 "- **Clear reasons:** each match shows what is confirmed by your profile and what has not been verified.")
 
     st.markdown("### Good to know")
     st.markdown("Match scores show how well your profile fits a listing. They are not a chance of being hired. "
-                "Sample records are labelled as demonstrations and are not real vacancies.")
+                "Listings come from public job boards, so always read the full posting and check the location "
+                "and requirements before you apply.")
