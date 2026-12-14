@@ -155,7 +155,12 @@ if page == "Dashboard":
 elif page == "Analyse My CV":
     st.title("Analyse my CV")
     st.write("Upload a PDF or Word (.docx) CV. We extract profile fields; you can correct them next.")
-    up = st.file_uploader("CV file", key="cv_up")
+    up = st.file_uploader(
+    "Choose a CV from your device",
+    type=["pdf", "docx"],
+    key="cv_up",
+    help="Browse your computer and select your CV."
+)
     if up is not None:
         if not up.name.lower().endswith((".pdf", ".docx")):
             st.error("Unsupported file format. Please upload a PDF or .docx file.")
