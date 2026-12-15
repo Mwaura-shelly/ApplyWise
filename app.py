@@ -1,10 +1,20 @@
 """ApplyWise - Streamlit entry point. Run: python -m streamlit run app.py"""
 from html import escape as esc
+from pathlib import Path
+
 import streamlit as st
-from modules import cv_parser, profile as pf, filters, recommender, live_sources
+
+from modules import cv_parser, dataset, evaluation, filters, live_sources, recommender
+from modules import profile as pf
 
 st.set_page_config(page_title="ApplyWise", page_icon="🌿", layout="wide")
-PAGES = ["Dashboard", "Analyse My CV", "Review My Profile", "Find Opportunities", "About ApplyWise"]
+DATA = Path(__file__).parent / "data" / "opportunities.csv"
+PAGES = ["Dashboard", "Analyse My CV", "Review My Profile", "Find Opportunities",
+         "Evaluation", "Manage Dataset", "About ApplyWise"]
+EVIDENCE_GROUPS = [("direct", "Directly evidenced in your skills"),
+                   ("mentioned", "Mentioned in your experience or projects"),
+                   ("transferable", "Possibly transferable (not direct evidence)"),
+                   ("not_found", "No evidence found in your profile")]
 
 LIGHT = ("color-scheme:light;--bg:#FAF7F0;--surface:#FFFFFF;--text:#1D2B24;--mute:#566860;"
          "--heading:#1F4D3A;--btn:#1F4D3A;--btn-hover:#163A2B;--sidebar:#DCE6D8;--border:#C5D3C1;"
@@ -96,14 +106,24 @@ def set_profile(p):
     st.session_state["saved"] = False
 
 
+@st.cache_data(show_spinner=False)
+def _dataset(path, mtime):
+    return dataset.load_dataset(path)
+
+
+def get_dataset():
+    mtime = DATA.stat().st_mtime if DATA.exists() else 0
+    return _dataset(str(DATA), mtime)
+
+
 @st.cache_data(ttl=3600, show_spinner="Fetching live listings...")
 def get_live(query):
     return live_sources.load_live(query)
 
 
-for k, v in {"nav": "Dashboard", "profile": None, "ver": 0, "saved": False, "viewed": False}.items():
+for k, v in {"nav": "Dashboard", "profile": None, "ver": 0, "saved": False,
+             "viewed": False, "last_ranked": None}.items():
     st.session_state.setdefault(k, v)
-
 st.sidebar.markdown("## ApplyWise")
 st.sidebar.radio("Navigate", PAGES, key="nav")
 st.sidebar.selectbox("Appearance", ["Auto", "Light", "Dark"], key="theme_mode")
@@ -143,8 +163,11 @@ if page == "Dashboard":
             st.info("No profile yet. Analyse a CV or build one manually to begin.")
     with b:
         st.markdown("### Opportunities")
-        st.markdown('<div class="card">Live listings from public job boards, matched to your profile. '
-                    'Open <b>Find Opportunities</b> to search.</div>', unsafe_allow_html=True)
+        ds = get_dataset()
+        n = 0 if ds.empty else len(ds)
+        st.markdown(f'<div class="card"><span class="score">{n}</span> records in the curated dataset, '
+                    f'plus live listings from public job boards.<br><span class="mute">Sample records are '
+                    f'labelled as demonstrations.</span></div>', unsafe_allow_html=True)
 
     st.markdown("### How it works")
     st.markdown("1. **Analyse** your CV (PDF or Word).\n"
@@ -232,84 +255,157 @@ elif page == "Find Opportunities":
         st.warning("Complete and save your profile first.")
         st.button("Go to profile", key="fo_prof", on_click=go, args=("Review My Profile",))
     else:
-        default_q = ((profile.get("interests") or [""])[0] or profile.get("field_of_study")
-                     or (profile.get("skills") or [""])[0])
-        query = st.text_input("Search keyword", default_q, key=f"f_query{st.session_state['ver']}")
-        opps, warns = get_live(query.strip())
-        for w in warns:
-            st.warning(w + " Check your internet connection.")
-        st.caption("Live listings come from Remotive and Arbeitnow (mostly remote and European jobs). "
-                   "Education and experience requirements are not parsed, so read each posting. "
-                   "Match scores compare your profile with a listing; they are not a chance of being hired.")
+        c = st.columns(2)
+        src = c[0].radio("Data source", ["Curated dataset", "Live listings", "Both"], horizontal=True, key="f_src")
+        method = c[1].radio("Ranking method", recommender.METHODS, horizontal=True, key="f_method")
+        frames = []
+        if src in ("Curated dataset", "Both"):
+            frames.append(get_dataset())
+        if src in ("Live listings", "Both"):
+            default_q = ((profile.get("interests") or [""])[0] or profile.get("field_of_study")
+                         or (profile.get("skills") or [""])[0])
+            query = st.text_input("Live search keyword", default_q, key=f"f_query{st.session_state['ver']}")
+            live, warns = get_live(query.strip())
+            for w in warns:
+                st.warning(w + " Check your internet connection.")
+            frames.append(live)
+        opps = dataset.combine(frames)
+        st.caption("Match scores compare your profile with a listing; they are not a chance of being hired. "
+                   "Live listings do not state requirements in a structured way, so read each posting.")
 
         if opps.empty:
-            st.info("No listings found. Try a different keyword.")
+            st.info("No listings available. Add records under Manage Dataset or try live listings.")
         else:
             st.session_state["viewed"] = True
-            with st.expander("Filters", expanded=True):
+            with st.expander("Filters", expanded=False):
                 c = st.columns(3)
                 ind = c[0].multiselect("Industry", sorted(opps["industry"].unique()), key="f_ind")
                 loc = c[1].multiselect("Location", sorted(opps["location"].unique()), key="f_loc")
                 typ = c[2].multiselect("Opportunity type", sorted(opps["type"].unique()), key="f_typ")
-            subset = filters.apply_filters(opps, ind, loc, typ)
-            ranked, method = recommender.recommend(profile, subset)
+                c = st.columns(3)
+                lev = c[0].multiselect("Experience level", sorted(opps["experience_level"].unique()), key="f_lev")
+                sta = c[1].multiselect("Application status", ["Open", "Closed"], default=["Open"], key="f_sta")
+                use_date = c[2].checkbox("Limit by closing date", key="f_usedate")
+                before = c[2].date_input("Closing on or before", key="f_date") if use_date else None
+            subset = filters.apply_filters(opps, ind, loc, typ, lev, sta, before)
+            ranked, sem_method = recommender.recommend(profile, subset, method)
             if ranked.empty:
                 st.info("No opportunities match these filters. Try removing one.")
             else:
-                st.caption(f"{len(ranked)} results. Semantic method: {method}.")
+                st.session_state["last_ranked"] = ranked
+                st.caption(f"{len(ranked)} results. Semantic method: {sem_method}. Ranked by: {method}.")
                 for _, r in ranked.iterrows():
                     l, rt = st.columns([5, 1])
-                    posted = f" | Posted {esc(str(r['posted']))}" if r.get("posted") else ""
+                    tag = ' <span class="demo">Demonstration record</span>' if r["is_demo"] else ""
+                    cls = "st-" + str(r["status"]).lower()
+                    closes = f", closes {esc(str(r['closing_date']))}" if r["closing_date"] else ""
                     l.markdown(
-                        f'<div class="card"><b style="font-size:1.1rem">{esc(str(r["title"]))}</b><br>'
+                        f'<div class="card"><b style="font-size:1.1rem">{esc(str(r["title"]))}</b>{tag}<br>'
                         f'<span class="mute">{esc(str(r["organisation"]))} | {esc(str(r["industry"]))} | '
-                        f'{esc(str(r["location"]))} | {esc(str(r["type"]))}{posted}</span></div>',
+                        f'{esc(str(r["location"]))} | {esc(str(r["type"]))} | '
+                        f'<span class="{cls}">{r["status"]}</span>{closes}<br>'
+                        f'Keyword rank #{r["kw_rank"]} | Semantic rank #{r["sem_rank"]}</span></div>',
                         unsafe_allow_html=True)
-                    rt.markdown(
-                        f'<div class="card"><span class="score">{r["score"]}</span><br>'
-                        f'<span class="mute">match score /100</span></div>',
-                        unsafe_allow_html=True)
-                    with st.expander("Details and match explanation"):
+                    rt.markdown(f'<div class="card"><span class="score">{r["score"]}</span><br>'
+                                f'<span class="mute">match score /100</span></div>', unsafe_allow_html=True)
+                    with st.expander("Details and requirement-level explanation"):
                         st.write(r["description"])
-                        skills = ", ".join(x for x in str(r["required_skills"]).split(";") if x) or "None detected"
-                        st.markdown(f"**Skills detected in the listing:** {skills}")
                         st.markdown("**Why it was recommended**")
                         for w in r["why"]:
                             st.markdown(f"- {w}")
-                        st.markdown("**Confirmed from your profile**")
-                        for w in r["elig"]["confirmed"] or ["Nothing confirmed yet"]:
-                            st.markdown(f"- {w}")
-                        st.markdown("**Not verified**")
+                        st.markdown("**Requirement-by-requirement evidence**")
+                        if not r["evidence"]:
+                            st.caption("This listing has no identifiable skill requirements to check.")
+                        for status, title in EVIDENCE_GROUPS:
+                            items = [e for e in r["evidence"] if e["status"] == status]
+                            if items:
+                                st.markdown(f"*{title}*")
+                                for e in items:
+                                    st.markdown(f"- **{e['requirement']}**: {e['detail']}")
+                        st.markdown("**Other requirements**")
+                        for w in r["elig"]["confirmed"]:
+                            st.markdown(f"- Confirmed: {w}")
                         for w in r["elig"]["unverified"]:
-                            st.markdown(f"- {w}")
+                            st.markdown(f"- Not verified: {w}")
                         if r["application_link"]:
                             st.link_button("View listing and apply", r["application_link"])
-                            if r.get("source"):
-                                st.caption(f"Source: {r['source']}")
                         else:
-                            st.caption("No application link was provided for this listing.")
+                            st.caption("No application link is stored for this record.")
+                        if r.get("source"):
+                            st.caption(f"Source: {r['source']}")
+
+# ---------------------------------------------------------------- Evaluation
+elif page == "Evaluation":
+    st.title("Evaluate recommendation relevance")
+    ranked = st.session_state["last_ranked"]
+    if ranked is None or ranked.empty:
+        st.info("Run a search first. The evaluation uses your most recent results.")
+        st.button("Find opportunities", key="ev_find", on_click=go, args=("Find Opportunities",))
+    else:
+        st.write("Mark the listings that are genuinely relevant to you. ApplyWise then compares four rankings "
+                 "using Precision, Recall, NDCG and MRR.")
+        k = st.select_slider("Cut-off k", [3, 5, 10], value=5, key="ev_k")
+        rankings = evaluation.build_rankings(ranked)
+        pool = evaluation.candidate_pool(rankings, k)
+        info = ranked.set_index("id")
+        relevant = set()
+        for i in pool:
+            if st.checkbox(f"{info.loc[i, 'title']} - {info.loc[i, 'organisation']}", key=f"rel_{i}"):
+                relevant.add(i)
+        if relevant:
+            st.dataframe(evaluation.evaluate(rankings, relevant, k), hide_index=True)
+            st.caption("Recall is measured against the listings you marked among the candidates shown, "
+                       "so treat it as a relative comparison, not an absolute figure.")
+        else:
+            st.caption("Tick at least one relevant listing to see the metrics.")
+
+# ---------------------------------------------------------------- Manage dataset
+elif page == "Manage Dataset":
+    st.title("Manage the opportunity dataset")
+    st.write("The curated dataset holds internship, attachment, graduate programme, traineeship, "
+             "apprenticeship and entry-level records. Add records you have checked against the real posting.")
+    ds = get_dataset()
+    if ds.empty:
+        st.info("The dataset is empty. Add the first record below.")
+    else:
+        st.dataframe(ds[["title", "organisation", "industry", "location", "type", "closing_date", "is_demo"]],
+                     hide_index=True)
+    with st.form("add_record", clear_on_submit=True):
+        c1, c2 = st.columns(2)
+        title = c1.text_input("Position title")
+        org = c2.text_input("Organisation")
+        industry = c1.text_input("Industry")
+        location = c2.text_input("Location")
+        otype = c1.selectbox("Opportunity type", dataset.TYPES)
+        level = c2.selectbox("Experience level", dataset.LEVELS)
+        edu = c1.selectbox("Minimum education", dataset.EDUS)
+        closing = c2.text_input("Closing date (YYYY-MM-DD, optional)")
+        desc = st.text_area("Description")
+        skills = st.text_input("Required skills (separate with commas)")
+        reqs = st.text_area("Qualifications and requirements")
+        link = st.text_input("Application link")
+        demo = st.checkbox("This is a sample or demonstration record")
+        if st.form_submit_button("Add record"):
+            ok, msg = dataset.add_record(DATA, {
+                "title": title, "organisation": org, "industry": industry, "location": location,
+                "type": otype, "experience_level": level, "min_education": edu, "closing_date": closing,
+                "description": desc, "required_skills": skills, "requirements": reqs,
+                "application_link": link, "is_demo": demo})
+            (st.success if ok else st.error)(msg)
 
 # ---------------------------------------------------------------- About
 elif page == "About ApplyWise":
     st.title("About ApplyWise")
-    st.write("ApplyWise helps students, recent graduates and entry-level job seekers find internships, "
-             "industrial attachments, graduate programmes, apprenticeships, traineeships and entry-level jobs "
-             "that fit their background, whatever they studied.")
-
+    st.markdown("### Aim")
+    st.write("To provide an intelligent and explainable CV-to-opportunity matching system that helps students "
+             "and entry-level job seekers discover relevant opportunities and understand how they align with "
+             "each opportunity's requirements.")
     st.markdown("### What ApplyWise does")
-    st.markdown("- Reads your CV and builds your profile for you, so you don't retype what you've already written.\n"
-                "- Lets you correct or complete anything it missed.\n"
-                "- Matches your profile to opportunities across many industries.\n"
-                "- Explains every recommendation so you can see why a role was suggested.")
-
-    st.markdown("### Main features")
-    st.markdown("- **CV analysis:** upload a PDF or Word CV, or build your profile manually.\n"
-                "- **Editable profile:** review, correct and save your details once, then reuse them everywhere.\n"
-                "- **Opportunity search:** search live listings and filter by industry, location and type.\n"
-                "- **Match scores:** see how closely each role fits your skills, studies and interests.\n"
-                "- **Clear reasons:** each match shows what is confirmed by your profile and what has not been verified.")
-
+    st.markdown("- Extracts a structured profile from a PDF or Word CV, and lets you correct it.\n"
+                "- Ranks opportunities with keyword matching, semantic similarity and a combined ranking.\n"
+                "- Explains each match requirement by requirement, from evidence in your profile.\n"
+                "- Separates directly evidenced skills from possibly transferable experience.\n"
+                "- Lets you evaluate how relevant the rankings are using Precision, Recall, NDCG and MRR.")
     st.markdown("### Good to know")
     st.markdown("Match scores show how well your profile fits a listing. They are not a chance of being hired. "
-                "Listings come from public job boards, so always read the full posting and check the location "
-                "and requirements before you apply.")
+                "Always read the full posting and check the location and requirements before you apply.")
