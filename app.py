@@ -9,6 +9,7 @@ from modules import profile as pf
 
 st.set_page_config(page_title="ApplyWise", page_icon="🌿", layout="wide")
 DATA = Path(__file__).parent / "data" / "opportunities.csv"
+MAX_UPLOAD_MB = 5
 PAGES = ["Dashboard", "Analyse My CV", "Review My Profile", "Find Opportunities",
          "Evaluation", "Manage Dataset", "About ApplyWise"]
 EVIDENCE_GROUPS = [("direct", "Directly evidenced in your skills"),
@@ -178,15 +179,11 @@ if page == "Dashboard":
 elif page == "Analyse My CV":
     st.title("Analyse my CV")
     st.write("Upload a PDF or Word (.docx) CV. We extract profile fields; you can correct them next.")
-    up = st.file_uploader(
-    "Choose a CV from your device",
-    type=["pdf", "docx"],
-    key="cv_up",
-    help="Browse your computer and select your CV."
-)
+    up = st.file_uploader("CV file (PDF or DOCX, up to 5 MB)", type=["pdf", "docx"], key="cv_up")
     if up is not None:
-        if not up.name.lower().endswith((".pdf", ".docx")):
-            st.error("Unsupported file format. Please upload a PDF or .docx file.")
+        if up.size > MAX_UPLOAD_MB * 1024 * 1024:
+            st.error(f"This file is {up.size / 1024 / 1024:.1f} MB. "
+                     f"Please upload a CV under {MAX_UPLOAD_MB} MB.")
         else:
             try:
                 text = cv_parser.extract_text(up.getvalue(), up.name)
@@ -198,10 +195,8 @@ elif page == "Analyse My CV":
                     st.success("CV analysed.")
                     miss = pf.missing_fields(p)
                     found = [label for label in pf.LABELS.values() if label not in miss]
-                    st.markdown(
-                        f'<div class="card"><b>Found:</b> {pills(found)}<br>'
-                        f'<b>Not found:</b> {pills(miss, "lav")}</div>',
-                        unsafe_allow_html=True)
+                    st.markdown(f'<div class="card"><b>Found:</b> {pills(found)}<br>'
+                                f'<b>Not found:</b> {pills(miss, "lav")}</div>', unsafe_allow_html=True)
                     st.button("Review my profile", key="cv_review",
                               on_click=lambda: (set_profile(p), go("Review My Profile")))
             except Exception as e:
